@@ -180,6 +180,8 @@ const COMMANDS_ALLOWED_DURING_SESSION_REPLACEMENT = new Set([
 
 export interface RpcSessionStartOptions {
   toolNames?: string[];
+  /** Exact allow-list that excludes extension/package tools as well as other built-ins. */
+  exactToolNames?: string[];
   initialModel?: { provider: string; modelId: string };
   allowInitialModelFallback?: boolean;
   thinkingLevel?: ThinkingLevel;
@@ -455,6 +457,10 @@ export class AgentSessionWrapper {
 
   setActiveToolSelection(toolNames: string[]): void {
     this.inner.setActiveToolsByName(withExtensionTools(this.inner, toolNames));
+  }
+
+  setActiveExactToolSelection(toolNames: string[]): void {
+    this.inner.setActiveToolsByName(validateSessionToolSelection(toolNames));
   }
 
   private emit(event: AgentEvent): void {
@@ -970,6 +976,12 @@ export class AgentSessionWrapper {
       case "set_tools": {
         const toolNames = command.toolNames as string[];
         this.setActiveToolSelection(toolNames);
+        return null;
+      }
+
+      case "set_tools_exact": {
+        const toolNames = command.toolNames as string[];
+        this.setActiveExactToolSelection(toolNames);
         return null;
       }
 
@@ -1997,6 +2009,9 @@ export async function startRpcSession(
   const requestedToolNames = options.toolNames === undefined
     ? undefined
     : validateSessionToolSelection(options.toolNames);
+  const requestedExactToolNames = options.exactToolNames === undefined
+    ? undefined
+    : validateSessionToolSelection(options.exactToolNames);
   const registry = getRegistry();
   const locks = getLocks();
 
@@ -2022,9 +2037,9 @@ export async function startRpcSession(
   const persistedToolNames = subagentResources
     ? undefined
     : readSessionToolSelection(sessionManager.getEntries() as unknown as SessionEntry[]);
-  const selectedToolNames = subagentResources?.tools ?? persistedToolNames ?? requestedToolNames;
-  if (!subagentResources && persistedToolNames === undefined && requestedToolNames !== undefined) {
-    appendSessionToolSelection(sessionManager, requestedToolNames);
+  const selectedToolNames = requestedExactToolNames ?? subagentResources?.tools ?? persistedToolNames ?? requestedToolNames;
+  if (!subagentResources && persistedToolNames === undefined && (requestedExactToolNames !== undefined || requestedToolNames !== undefined)) {
+    appendSessionToolSelection(sessionManager, requestedExactToolNames ?? requestedToolNames!);
   }
   const subagentLoadsResources = Boolean(
     subagentResources?.loadExtensions || subagentResources?.loadSkills,
@@ -2167,7 +2182,7 @@ export async function startRpcSession(
     // requested builtin coding tools PLUS all extension/package tools, so installed
     // extensions stay usable in Pi Web just like in the `pi` CLI.
     if (!subagentResources && !chatOnly) {
-      inner.setActiveToolsByName(withExtensionTools(inner, selectedToolNames ?? inner.getActiveToolNames()));
+      inner.setActiveToolsByName(requestedExactToolNames ?? withExtensionTools(inner, selectedToolNames ?? inner.getActiveToolNames()));
     }
 
     const exactSystemPrompt = subagentResources?.exactSystemPrompt !== undefined

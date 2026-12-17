@@ -157,9 +157,13 @@ export function RadioDock() {
   // localStorage is only available on the client, so initial state uses stable
   // defaults and stored values are applied after mount to avoid hydration
   // mismatches (server renders PRESETS[0], client would render the saved one).
+  const [storageLoaded, setStorageLoaded] = useState(false);
   const [collapsed, setCollapsed] = useState<boolean>(true);
   const [station, setStation] = useState<Station>(PRESETS[0]);
   const [pinned, setPinned] = useState<Station[]>([]);
+  const [favoritesReady, setFavoritesReady] = useState(false);
+  const [favoritesBusy, setFavoritesBusy] = useState(false);
+  const [favoritesError, setFavoritesError] = useState("");
   const [searchResults, setSearchResults] = useState<Station[] | null>(null);
   const [search, setSearch] = useState("");
   const [searching, setSearching] = useState(false);
@@ -176,6 +180,7 @@ export function RadioDock() {
     setPinned(loadStored<Station[]>(LS.pinned, []));
     const storedVolume = loadStored<number>(LS.volume, 25);
     if (Number.isFinite(storedVolume)) setVolume(Math.max(0, Math.min(100, storedVolume)));
+    setStorageLoaded(true);
     // Run once after mount only.
   }, []);
 
@@ -189,10 +194,49 @@ export function RadioDock() {
   const activeRef = useRef<"cors" | "plain" | null>(null);
   const playTokenRef = useRef(0);
 
-  useEffect(() => store(LS.collapsed, collapsed), [collapsed]);
-  useEffect(() => store(LS.station, station), [station]);
-  useEffect(() => store(LS.volume, volume), [volume]);
-  useEffect(() => store(LS.pinned, pinned), [pinned]);
+  // Never persist the initial render's defaults before stored state has been
+  // applied. This also protects the second mount-effect pass in Strict Mode.
+  useEffect(() => {
+    if (storageLoaded) store(LS.collapsed, collapsed);
+  }, [storageLoaded, collapsed]);
+  useEffect(() => {
+    if (storageLoaded) store(LS.station, station);
+  }, [storageLoaded, station]);
+  useEffect(() => {
+    if (storageLoaded) store(LS.volume, volume);
+  }, [storageLoaded, volume]);
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      try {
+        const response = await fetch("/api/radio/favorites", { cache: "no-store" });
+        if (!response.ok) throw new Error();
+        const data = await response.json();
+        let favorites: Station[] = data.favorites ?? [];
+        // Import old browser-only favorites on first use of the durable store.
+        if (data.favorites === null) {
+          for (const station of loadStored<Station[]>(LS.pinned, [])) {
+            const saved = await fetch("/api/radio/favorites", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ station, pinned: true }),
+            });
+            if (!saved.ok) throw new Error();
+            favorites = (await saved.json()).favorites;
+          }
+        }
+        if (active) {
+          setPinned(favorites);
+          setFavoritesReady(true);
+          setFavoritesError("");
+        }
+      } catch {
+        if (active) setFavoritesError("无法读取收藏，请重新打开页面重试");
+      }
+    };
+    void load();
+    return () => { active = false; };
+  }, []);
 
   // ── Audio elements ────────────────────────────────────────────────────
   useEffect(() => {
@@ -452,8 +496,26 @@ export function RadioDock() {
   }, [search]);
 
   const isPinned = (s: Station) => pinned.some((p) => sameStation(p, s));
-  const togglePin = (s: Station) =>
-    setPinned((prev) => (prev.some((p) => sameStation(p, s)) ? prev.filter((p) => !sameStation(p, s)) : [s, ...prev]));
+  const togglePin = async (s: Station) => {
+    if (!favoritesReady || favoritesBusy) return;
+    setFavoritesBusy(true);
+    setFavoritesError("");
+    try {
+      const response = await fetch("/api/radio/favorites", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ station: s, pinned: !isPinned(s) }),
+      });
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      setPinned(data.favorites);
+      store(LS.pinned, data.favorites);
+    } catch {
+      setFavoritesError("收藏保存失败，请重试");
+    } finally {
+      setFavoritesBusy(false);
+    }
+  };
 
   const statusText =
     status === "playing" ? (currentCorsRef.current ? "直播中 · 实时波形" : "直播中 · 该台不支持波形分析") : status === "connecting" ? "正在连接…" : status === "error" ? "无法播放，试试其他电台" : "已暂停";
@@ -576,6 +638,7 @@ export function RadioDock() {
             )}
           </div>
 
+          {favoritesError && <div role="alert" style={{ padding: "4px 12px", color: "var(--text-muted)", fontSize: 12 }}>{favoritesError}</div>}
           <div className="pi-radio-scroll" style={{ maxHeight: 208, overflowY: "auto", padding: "0 6px 8px" }}>
             {displayStations.map((s, idx) => {
               const current = sameStation(s, station);
@@ -611,7 +674,8 @@ export function RadioDock() {
                       )}
                     </button>
                     <button
-                      onClick={() => togglePin(s)}
+                      onClick={() => void togglePin(s)}
+                      disabled={!favoritesReady || favoritesBusy}
                       title={isPinned(s) ? "取消收藏" : "收藏"}
                       style={{ ...iconBtn, color: isPinned(s) ? "var(--accent)" : "var(--text-dim)", width: 22, height: 22 }}
                     >

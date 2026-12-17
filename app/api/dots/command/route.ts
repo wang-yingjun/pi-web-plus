@@ -8,7 +8,9 @@ import * as dot_events from "@/lib/dot-events";
 import * as dot_routing from "@/lib/dot-routing";
 import * as dot_plan from "@/lib/dot-plan";
 import * as dot_state from "@/lib/dot-state";
-import * as dot_dispatch_worker from "@/lib/dot-dispatch-worker";
+import * as dot_orchestrator_v2 from "@/lib/dot-orchestrator-v2";
+import * as dot_plan_operations from "@/lib/dot-plan-operations";
+import * as dot_permissions from "@/lib/dot-permissions";
 export const dynamic = "force-dynamic";
 export const maxDuration = 1800;
 const DOT_DIR = "/Users/yingjunwang/pi-cwd/project-progress-dot";
@@ -68,12 +70,15 @@ async function runWithModel(command, model, progressOnly = false, sessionContext
     if (typeof saved.sessionFile === "string") sessionFile = saved.sessionFile;
   } catch {}
   const started = await (0, rpc_manager["startRpcSession"])(DOT_SESSION_ID, sessionFile, DOT_DIR, {
+    exactToolNames: dot_permissions["DOT_READONLY_TOOL_NAMES"],
     suppressCompletionNotifications: true,
     ...(model ? {
       initialModel: model,
       allowInitialModelFallback: true
     } : {})
   });
+  if (started.session.isRunning()) throw new Error("Dot 当前正在处理另一条消息，请稍后重试");
+  await (0, dot_permissions["enforceDotReadOnlyTools"])(started.session);
   try {
     if (started.session.sessionFile) {
       (0, fs["writeFileSync"])(DOT_SESSION_FILE, JSON.stringify({
@@ -113,12 +118,6 @@ async function runWithFallback(command, progressOnly = false, sessionContext = "
       provider: "ark",
       modelId: "deepseek-v4.1-flash"
     }
-  }, {
-    label: "gpt-relay/gpt-6.1-sol (GPT-6.1 Sol)",
-    model: {
-      provider: "gpt-relay",
-      modelId: "gpt-6.1-sol"
-    }
   }];
   const errors = [];
   for (const candidate of candidates) {
@@ -135,10 +134,10 @@ async function runWithFallback(command, progressOnly = false, sessionContext = "
   throw new Error(`所有候选模型均不可用：\n${errors.join("\n")}`);
 }
 async function POST(req) {
-  (0, dot_dispatch_worker["startDotDispatchWorker"])();
   const body = await req.json().catch(() => ({}));
   const command = typeof body?.command === "string" ? body.command.trim() : "";
   const userId = typeof body?.userId === "string" ? body.userId : "";
+  const intent = (0, dot_orchestrator_v2["classifyDotIntent"])(command);
   if (!command) return server["NextResponse"].json({
     error: "command is empty"
   }, {
@@ -189,7 +188,7 @@ async function POST(req) {
   }
   if (/^(状态|进展|status|任务状态)/i.test(command)) {
     const plans = (0, dot_state["listDotPlans"])();
-    const plan = plans.find(entry => ["awaiting_confirmation", "approved", "running", "blocked"].includes(entry.status));
+    const plan = plans.find(entry => ["awaiting_confirmation", "approved", "running", "blocked", "paused"].includes(entry.status));
     const lines = [];
     if (!plan) {
       lines.push("当前没有进行中的计划。");
@@ -215,19 +214,73 @@ async function POST(req) {
       text
     });
   }
-  if (/^(同意|批准|确认|执行计划|同意执行)/i.test(command)) {
-    const pending = (0, dot_state["getLatestPendingPlan"])();
-    // Idempotent: a repeated "同意执行" must not error out or double-dispatch.
-    const recent = pending ?? (0, dot_state["listDotPlans"])().find(plan => ["approved", "running", "blocked"].includes(plan.status)) ?? null;
-    if (!recent) return server["NextResponse"].json({
-      error: "当前没有等待确认或执行中的计划"
-    }, {
-      status: 409
-    });
-    const approved = pending ? (0, dot_state["transitionPlan"])(pending.planId, "approve") : recent;
-    (0, dot_dispatch_worker["enqueueDotDispatch"])(approved.planId);
-    const dispatchable = (approved.tasks ?? []).filter(task => task.action === "dispatch" && task.sessionId);
-    const text = pending ? `已批准计划「${approved.goal}」。\n\n共 ${dispatchable.length} 个任务将在已有项目 Session 中执行，其余任务等待你拍板。我会在后台派发，完成后通知你。` : `计划「${approved.goal}」已在执行中，我已重新加入派发队列，无需重复批准。`;
+  if (intent === "decision") {
+    const planId = typeof body?.planId === "string" ? body.planId : undefined;
+    const planVersion = Number.isInteger(body?.planVersion) ? body.planVersion : undefined;
+    if (!planId || planVersion === undefined) return server["NextResponse"].json({
+      error: "决策必须绑定明确的 planId 和 planVersion；请在 Dot 面板选中计划后操作"
+    }, { status: 409 });
+    try {
+      const plan = (0, dot_plan_operations["recordV2Decision"])(command, userId ? "wechat" : "pi-web", planId, planVersion);
+      const text = `已记录针对计划「${plan.goal}」的决策，尚未批准执行。`;
+      (0, fs["mkdirSync"])(WECHAT_DIR, { recursive: true });
+      (0, fs["writeFileSync"])(RESULT_FILE, JSON.stringify({ pending: true, userId, text, at: new Date().toISOString(), mode: "decision" }, null, 2));
+      (0, dot_events["appendDotEvent"])({ type: "dot_reply", source: userId ? "wechat" : "pi-web", text, userId: userId || undefined });
+      return server["NextResponse"].json({ ok: true, text, plan });
+    } catch (error) {
+      return server["NextResponse"].json({ error: error instanceof Error ? error.message : String(error) }, { status: 409 });
+    }
+  }
+  if (intent === "accept_task" || intent === "rework_task") {
+    const planId = typeof body?.planId === "string" ? body.planId : undefined;
+    const taskId = typeof body?.taskId === "string" ? body.taskId : undefined;
+    const planVersion = Number.isInteger(body?.planVersion) ? body.planVersion : undefined;
+    const note = typeof body?.note === "string" ? body.note : "";
+    if (!planId || !taskId || planVersion === undefined) return server["NextResponse"].json({
+      error: "任务验收必须明确提供 planId、planVersion 和 taskId"
+    }, { status: 400 });
+    try {
+      const action = intent === "accept_task" ? "accept_task" : "rework_task";
+      const result = (0, dot_plan_operations["operateV2Plan"])(action, userId ? "wechat" : "pi-web", planId, taskId, planVersion, note);
+      const text = action === "accept_task" ? `已验收任务「${taskId}」。` : `任务「${taskId}」已退回并重新排队。`;
+      (0, fs["mkdirSync"])(WECHAT_DIR, { recursive: true });
+      (0, fs["writeFileSync"])(RESULT_FILE, JSON.stringify({ pending: true, userId, text, at: new Date().toISOString(), mode: "task-review" }, null, 2));
+      return server["NextResponse"].json({ ok: true, text, plan: result.plan });
+    } catch (error) {
+      return server["NextResponse"].json({ error: error instanceof Error ? error.message : String(error) }, { status: 409 });
+    }
+  }
+  if (intent === "retry") {
+    const planId = typeof body?.planId === "string" ? body.planId : undefined;
+    const taskId = typeof body?.taskId === "string" ? body.taskId : undefined;
+    const planVersion = Number.isInteger(body?.planVersion) ? body.planVersion : undefined;
+    if (!planId || !taskId || planVersion === undefined) return server["NextResponse"].json({
+      error: "手动重试必须明确提供 planId、planVersion 和 taskId"
+    }, { status: 400 });
+    try {
+      const result = (0, dot_plan_operations["operateV2Plan"])("retry", userId ? "wechat" : "pi-web", planId, taskId, planVersion);
+      const text = `已按你的明确指令重新派发任务「${taskId}」。若上次执行结果不确定，重试可能产生重复结果。`;
+      (0, fs["mkdirSync"])(WECHAT_DIR, { recursive: true });
+      (0, fs["writeFileSync"])(RESULT_FILE, JSON.stringify({ pending: true, userId, text, at: new Date().toISOString(), mode: "task-retry" }, null, 2));
+      return server["NextResponse"].json({ ok: true, text, plan: result.plan });
+    } catch (error) {
+      return server["NextResponse"].json({ error: error instanceof Error ? error.message : String(error) }, { status: 409 });
+    }
+  }
+  if (intent === "approval") {
+    const planId = typeof body?.planId === "string" ? body.planId : undefined;
+    const planVersion = Number.isInteger(body?.planVersion) ? body.planVersion : undefined;
+    if (!planId || planVersion === undefined) return server["NextResponse"].json({
+      error: "批准必须绑定明确的 planId 和 planVersion；请在 Dot 面板选中计划后操作"
+    }, { status: 409 });
+    let approved;
+    try {
+      approved = (0, dot_plan_operations["operateV2Plan"])("approve", userId ? "wechat" : "pi-web", planId, undefined, planVersion).plan;
+    } catch (error) {
+      return server["NextResponse"].json({ error: error instanceof Error ? error.message : String(error) }, { status: 409 });
+    }
+    const dispatchable = (approved.tasks ?? []).filter(task => task.action === "dispatch" && task.sessionId && task.sessionFile);
+    const text = `已批准计划「${approved.goal}」。\n\n共 ${dispatchable.length} 个任务将在已有项目 Session 中执行，其余任务等待你拍板。我会在后台派发，完成后通知你。`;
     (0, dot_events["appendDotEvent"])({
       type: "user_message",
       source: userId ? "wechat" : "pi-web",
@@ -253,15 +306,20 @@ async function POST(req) {
       status: approved.status
     });
   }
-  if (/^(取消计划|暂停计划|取消|暂停)/i.test(command)) {
-    const pending = (0, dot_state["getLatestPendingPlan"])();
-    if (!pending) return server["NextResponse"].json({
-      error: "当前没有等待确认的计划"
-    }, {
-      status: 409
-    });
-    const cancelled = (0, dot_state["transitionPlan"])(pending.planId, "cancel");
-    const text = `已取消计划「${cancelled.goal}」，相关任务已标记为 cancelled。`;
+  if (intent === "pause" || intent === "cancel" || intent === "resume") {
+    const action = intent;
+    const planId = typeof body?.planId === "string" ? body.planId : undefined;
+    const planVersion = Number.isInteger(body?.planVersion) ? body.planVersion : undefined;
+    if (!planId || planVersion === undefined) return server["NextResponse"].json({
+      error: "计划操作必须绑定明确的 planId 和 planVersion；请在 Dot 面板选中计划后操作"
+    }, { status: 409 });
+    let changed;
+    try {
+      changed = (0, dot_plan_operations["operateV2Plan"])(action, userId ? "wechat" : "pi-web", planId, undefined, planVersion).plan;
+    } catch (error) {
+      return server["NextResponse"].json({ error: error instanceof Error ? error.message : String(error) }, { status: 409 });
+    }
+    const text = action === "pause" ? `已暂停计划「${changed.goal}」，已排队任务不会继续派发。正在运行的任务可能完成本轮后停止后续工作。` : action === "resume" ? `已恢复计划「${changed.goal}」，可继续任务已重新进入派发队列。` : `已取消计划「${changed.goal}」。正在运行的任务可能无法撤销已发生的操作。`;
     (0, fs["writeFileSync"])(RESULT_FILE, JSON.stringify({
       pending: true,
       userId,
@@ -272,7 +330,13 @@ async function POST(req) {
     return server["NextResponse"].json({
       ok: true,
       text,
-      status: cancelled.status
+      status: changed.status
+    });
+  }
+  if (/^(同意|批准|确认|执行计划|同意执行)/i.test(command) || /不执行|先别执行|不要执行|暂不执行/.test(command)) {
+    return server["NextResponse"].json({
+      ok: true,
+      text: "这句话不是独立的批准命令，我不会据此启动任务。若要批准当前唯一待确认计划，请单独发送“同意执行”；如有多个计划，请先在 Dot 面板中选定目标。"
     });
   }
   try {
@@ -302,8 +366,8 @@ async function POST(req) {
         nextCheckAt: plan.nextCheckAt,
         source: userId ? "wechat" : "pi-web"
       });
-      for (const task of plan.tasks) {
-        const taskId = task.taskId || `task-${new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14)}-${Math.random().toString(36).slice(2, 7)}`;
+      for (const task of persistedPlan.tasks ?? []) {
+        const taskId = task.taskId;
         (0, dot_routing["saveDotTaskIndex"])({
           taskId,
           planId: persistedPlan.planId,

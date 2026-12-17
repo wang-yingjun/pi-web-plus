@@ -9,12 +9,12 @@ export const dynamic = "force-dynamic";
 async function GET() {
   try {
     const plans = (0, dot_state["listDotPlans"])();
-    const activePlan = plans.find(plan => ["awaiting_confirmation", "approved", "running", "blocked"].includes(plan.status)) ?? plans[0] ?? null;
+    const activePlan = plans.find(plan => ["awaiting_confirmation", "approved", "running", "blocked", "paused"].includes(plan.status)) ?? plans[0] ?? null;
     return server["NextResponse"].json({
       dots: (0, dots["listDots"])(),
       root: (0, dots["getDotsRoot"])(),
       plan: activePlan,
-      plans: plans.slice(0, 10),
+      plans: plans.slice(0, 50),
       events: (0, dot_events["listDotEvents"])(undefined, 60)
     });
   } catch (error) {
@@ -30,7 +30,7 @@ async function POST(req) {
     const body = await req.json();
     const dir = typeof body?.dir === "string" ? body.dir : "";
     const reply = typeof body?.reply === "string" ? body.reply.trim() : "";
-    if (!dir.startsWith((0, dots["getDotsRoot"])())) {
+    if (!(0, dots["isRegisteredDotDirectory"])(dir)) {
       return server["NextResponse"].json({
         error: "Invalid dot directory"
       }, {

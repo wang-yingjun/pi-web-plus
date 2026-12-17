@@ -7,7 +7,7 @@ import type { AgentMessage, AssistantContentBlock, AssistantMessage, BashExecuti
 import { normalizeCustomPanelLines } from "@/lib/ansi";
 import { asBracketedPaste, toTerminalKeyData } from "@/lib/terminal-input";
 import { countToolCallBlocks, getAssistantErrorMessage, getDisplayableAssistantBlocks, isAssistantTruncated, isMessageGroupAnchor, splitFinalAssistantBlocks } from "@/lib/message-display";
-import { extractSpeakableText, firstCompleteSentences, type VoiceLocale } from "@/lib/voice";
+import { extractSpeakableText, firstCompleteSentences, type VoiceLocale, type VoiceAsrBackend } from "@/lib/voice";
 import { extractTurnWrittenFiles, type WrittenFile } from "@/lib/turn-written-files";
 import { buildQuotedSelection } from "@/lib/quoted-selection";
 import { buildDropMentions, collectDroppedItems, uploadDroppedItems } from "@/lib/drop-items";
@@ -16,6 +16,7 @@ import { MarkdownBody } from "./MarkdownBody";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
 import { ExtensionStatusBar } from "./ExtensionStatusBar";
+import { GoalStatusBar } from "./GoalStatusBar";
 import { AnsiText } from "./AnsiText";
 import { useI18n } from "@/hooks/useI18n";
 import { useAgentSession, type AgentPhase, type NoticeItem } from "@/hooks/useAgentSession";
@@ -89,6 +90,7 @@ interface Props {
   getCurrentSpeechText?: () => string;
   voiceInputLocale?: VoiceLocale;
   onVoiceInputLocaleChange?: (locale: VoiceLocale) => void;
+  voiceAsrBackend?: VoiceAsrBackend;
 }
 
 function phaseLabel(phase: AgentPhase, t: (key: string, params?: Record<string, string | number>) => string): string | null {
@@ -323,7 +325,7 @@ function ProcessDetailsGroup({ messageCount, toolCallCount, defaultExpanded = fa
   );
 }
 
-export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onOpenFile, onOpenSession, onAskInNewChat, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = () => {}, unlockAudio, voiceOutputEnabled = false, voiceOutputAutoSpeak = false, voiceOutputSupported, voiceOutputSpeaking, onVoiceOutputToggle, onVoiceOutputStop, onVoiceOutputAutoSpeakToggle, speakAssistantReply, voiceOutputNeural, enqueueAssistantSpeech, finishAssistantSpeech, getCurrentSpeechText, voiceInputLocale, onVoiceInputLocaleChange }: Props) {
+export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onOpenFile, onOpenSession, onAskInNewChat, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = () => {}, unlockAudio, voiceOutputEnabled = false, voiceOutputAutoSpeak = false, voiceOutputSupported, voiceOutputSpeaking, onVoiceOutputToggle, onVoiceOutputStop, onVoiceOutputAutoSpeakToggle, speakAssistantReply, voiceOutputNeural, enqueueAssistantSpeech, finishAssistantSpeech, getCurrentSpeechText, voiceInputLocale, onVoiceInputLocaleChange, voiceAsrBackend }: Props) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
   const completionNotificationsEnabled = session?.relation?.kind !== "subagent";
@@ -380,7 +382,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   const [restoreAnchorReady, setRestoreAnchorReady] = useState(false);
 
   const {
-    loading, error, messages, activeToolResults, entryIds, historyCursor, hasEarlierMessages, streamState,
+    data, loading, error, messages, activeToolResults, entryIds, historyCursor, hasEarlierMessages, streamState,
     agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, thinkingLevel,
     runStartedAt, lastRunDurationMs,
     retryInfo, contextUsage, branchingEntryId,
@@ -1181,6 +1183,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       onVoiceOutputSpeakLatest={speakLatestReply}
       voiceInputLocale={voiceInputLocale}
       onVoiceInputLocaleChange={onVoiceInputLocaleChange}
+      voiceAsrBackend={voiceAsrBackend}
       draftKey={session?.id ?? newSessionDraftKey ?? undefined}
       cwd={session?.cwd ?? newSessionCwd}
     />
@@ -1194,7 +1197,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     );
   }
 
-  if (error) {
+  if (error && (!data || data.sessionId !== session?.id)) {
     return (
       <div className="flex h-full items-center justify-center text-red-400">
         {error}
@@ -1668,6 +1671,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
             </div>
           </div>
         )}
+        {session?.id && <GoalStatusBar key={session.id} sessionId={session.id} />}
         {chatInputElement}
         <ExtensionStatusBar statuses={extensionStatuses} widgets={extensionWidgets} />
       </div>

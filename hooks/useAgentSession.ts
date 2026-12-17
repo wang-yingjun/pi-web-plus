@@ -684,7 +684,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         return null;
       }
     } catch (e) {
-      setError(String(e));
+      // A transient mobile-network failure must not replace a usable history
+      // view with a fatal error screen. Keep the error only when we have no
+      // current-session data or cached snapshot to render.
+      if (sessionIdRef.current === sid
+        && dataRef.current?.sessionId !== sid
+        && !getSessionViewSnapshot(sid)) {
+        setError(String(e));
+      }
       return "error";
     } finally {
       if (showLoading && !messagesLoaded) setLoading(false);
@@ -696,6 +703,68 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     });
     return await flight;
   }, [setToolPresetState, syncLiveModel]);
+
+  // iOS Safari suspends page JavaScript and requests while the device is locked.
+  // Once the page resumes, revalidate the selected session after the VPN has a
+  // moment to reconnect, with a short bounded retry for transient fetch failures.
+  useEffect(() => {
+    const sessionId = session?.id;
+    if (!sessionId) return;
+
+    let generation = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let disposed = false;
+
+    const cancelPendingRecovery = () => {
+      generation++;
+      if (timer) clearTimeout(timer);
+      timer = null;
+    };
+
+    const recoverSelectedSession = () => {
+      if (document.visibilityState !== "visible") return;
+      const sid = sessionIdRef.current;
+      if (!sid || sid !== sessionId || !sessionHookMountedRef.current) return;
+
+      cancelPendingRecovery();
+      const recoveryGeneration = generation;
+      timer = setTimeout(() => {
+        void (async () => {
+          for (let attempt = 0; attempt < 4; attempt++) {
+            if (disposed
+              || recoveryGeneration !== generation
+              || document.visibilityState !== "visible"
+              || sessionIdRef.current !== sid) return;
+
+            const result = await loadSession(sid, false, true);
+            if (result !== "error") return;
+            if (attempt < 3) {
+              await new Promise((resolve) => setTimeout(resolve, 600 * (2 ** attempt)));
+            }
+          }
+        })();
+      }, 750);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") recoverSelectedSession();
+      else cancelPendingRecovery();
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pageshow", recoverSelectedSession);
+    window.addEventListener("focus", recoverSelectedSession);
+    window.addEventListener("online", recoverSelectedSession);
+
+    return () => {
+      disposed = true;
+      cancelPendingRecovery();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pageshow", recoverSelectedSession);
+      window.removeEventListener("focus", recoverSelectedSession);
+      window.removeEventListener("online", recoverSelectedSession);
+    };
+  }, [loadSession, session?.id]);
 
   const loadContext = useCallback(async (sid: string, leafId: string | null, before?: string | null, options?: { tail?: number; signal?: AbortSignal }) => {
     try {

@@ -37,7 +37,9 @@ import {
   MAX_VOICE_RATE,
   MIN_VOICE_RATE,
   VOICE_INPUT_LOCALES,
+  VOICE_ASR_BACKENDS,
   type VoiceLocale,
+  type VoiceAsrBackend,
 } from "@/lib/voice";
 
 interface Props {
@@ -64,6 +66,8 @@ interface Props {
   onVoiceRateChange?: (rate: number) => void;
   voiceInputLocale?: VoiceLocale;
   onVoiceInputLocaleChange?: (locale: VoiceLocale) => void;
+  voiceAsrBackend?: VoiceAsrBackend;
+  onVoiceAsrBackendChange?: (backend: VoiceAsrBackend) => void;
   /** Speech-synthesis voices the browser exposes for the picker. */
   voiceOptions?: { name: string; lang: string; voiceURI: string; localService: boolean }[];
   /** voiceURI of the saved voice, or null for automatic selection. */
@@ -93,7 +97,7 @@ export function SettingsSectionIcon({ section, size = 16, strokeWidth = 1.8 }: {
   return <svg {...common}><path d="M9 7V2M15 7V2M6 13V8a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v5a6 6 0 0 1-12 0ZM12 19v3" /></svg>;
 }
 
-function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, onQuoteSelectionChange, voiceOutputSupported, voiceOutputEnabled, onVoiceOutputToggle, voiceOutputAutoSpeak, onVoiceOutputAutoSpeakToggle, voiceNeural, onVoiceNeuralToggle, voiceNeuralVoice, onVoiceNeuralVoiceChange, onVoiceNeuralVoicePreview, voiceRate, onVoiceRateChange, voiceInputLocale, onVoiceInputLocaleChange, voiceOptions, selectedVoiceURI, onVoiceSelect, onVoicePreview }: Pick<Props, "sessionId" | "onSessionReloaded" | "quoteSelectionEnabled" | "onQuoteSelectionChange" | "voiceOutputSupported" | "voiceOutputEnabled" | "onVoiceOutputToggle" | "voiceOutputAutoSpeak" | "onVoiceOutputAutoSpeakToggle" | "voiceNeural" | "onVoiceNeuralToggle" | "voiceNeuralVoice" | "onVoiceNeuralVoiceChange" | "onVoiceNeuralVoicePreview" | "voiceRate" | "onVoiceRateChange" | "voiceInputLocale" | "onVoiceInputLocaleChange" | "voiceOptions" | "selectedVoiceURI" | "onVoiceSelect" | "onVoicePreview">) {
+function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, onQuoteSelectionChange, voiceOutputSupported, voiceOutputEnabled, onVoiceOutputToggle, voiceOutputAutoSpeak, onVoiceOutputAutoSpeakToggle, voiceNeural, onVoiceNeuralToggle, voiceNeuralVoice, onVoiceNeuralVoiceChange, onVoiceNeuralVoicePreview, voiceRate, onVoiceRateChange, voiceInputLocale, onVoiceInputLocaleChange, voiceAsrBackend, onVoiceAsrBackendChange, voiceOptions, selectedVoiceURI, onVoiceSelect, onVoicePreview }: Pick<Props, "sessionId" | "onSessionReloaded" | "quoteSelectionEnabled" | "onQuoteSelectionChange" | "voiceOutputSupported" | "voiceOutputEnabled" | "onVoiceOutputToggle" | "voiceOutputAutoSpeak" | "onVoiceOutputAutoSpeakToggle" | "voiceNeural" | "onVoiceNeuralToggle" | "voiceNeuralVoice" | "onVoiceNeuralVoiceChange" | "onVoiceNeuralVoicePreview" | "voiceRate" | "onVoiceRateChange" | "voiceInputLocale" | "onVoiceInputLocaleChange" | "voiceAsrBackend" | "onVoiceAsrBackendChange" | "voiceOptions" | "selectedVoiceURI" | "onVoiceSelect" | "onVoicePreview">) {
   const { locale, setLocale, supportedLocales, t } = useI18n();
   const { preference, setThemePreference } = useTheme();
   const { width: chatContentWidth, setWidth: setChatContentWidth, fontSize, setFontSize } = useChatAppearance();
@@ -332,12 +336,9 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
         </div>
         <div className="settings-voice-option">
           <span>{t("settings.voiceAutoSpeak")}</span>
-          <ConfigSwitch
-            checked={Boolean(voiceOutputAutoSpeak)}
-            label={t("settings.voiceAutoSpeak")}
-            disabled={!voiceOutputEnabled || !onVoiceOutputAutoSpeakToggle}
-            onChange={() => onVoiceOutputAutoSpeakToggle?.()}
-          />
+          <span style={{ color: "var(--text-muted)", fontSize: "0.9em" }}>
+            {voiceOutputAutoSpeak ? t("settings.voiceAutoSpeakHandsFreeOn") : t("settings.voiceAutoSpeakHandsFreeOff")}
+          </span>
         </div>
         <div className="settings-voice-option settings-voice-option-stack">
           <div className="settings-voice-option" style={{ width: "100%" }}>
@@ -440,6 +441,19 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
             ))}
           </select>
         </div>
+        <div className="settings-voice-option">
+          <label htmlFor="settings-voice-asr-backend">语音识别引擎</label>
+          <select
+            id="settings-voice-asr-backend"
+            className="settings-voice-select"
+            value={voiceAsrBackend ?? "browser"}
+            onChange={(event) => onVoiceAsrBackendChange?.(event.target.value as VoiceAsrBackend)}
+          >
+            {VOICE_ASR_BACKENDS.map((option) => (
+              <option key={option.id} value={option.id}>{option.label}</option>
+            ))}
+          </select>
+        </div>
       </section>
 
       <section className="settings-general-section">
@@ -507,7 +521,7 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
   );
 }
 
-export function SettingsPanel({ cwd, sessionId, initialSection, onClose, onSessionReloaded, quoteSelectionEnabled, onQuoteSelectionChange, voiceOutputSupported, voiceOutputEnabled, onVoiceOutputToggle, voiceOutputAutoSpeak, onVoiceOutputAutoSpeakToggle, voiceNeural, onVoiceNeuralToggle, voiceNeuralVoice, onVoiceNeuralVoiceChange, onVoiceNeuralVoicePreview, voiceRate, onVoiceRateChange, voiceInputLocale, onVoiceInputLocaleChange, voiceOptions, selectedVoiceURI, onVoiceSelect, onVoicePreview }: Props) {
+export function SettingsPanel({ cwd, sessionId, initialSection, onClose, onSessionReloaded, quoteSelectionEnabled, onQuoteSelectionChange, voiceOutputSupported, voiceOutputEnabled, onVoiceOutputToggle, voiceOutputAutoSpeak, onVoiceOutputAutoSpeakToggle, voiceNeural, onVoiceNeuralToggle, voiceNeuralVoice, onVoiceNeuralVoiceChange, onVoiceNeuralVoicePreview, voiceRate, onVoiceRateChange, voiceInputLocale, onVoiceInputLocaleChange, voiceAsrBackend, onVoiceAsrBackendChange, voiceOptions, selectedVoiceURI, onVoiceSelect, onVoicePreview }: Props) {
   const { t } = useI18n();
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [mountedSections, setMountedSections] = useState<ReadonlySet<SettingsSection>>(
@@ -603,7 +617,7 @@ export function SettingsPanel({ cwd, sessionId, initialSection, onClose, onSessi
         </div>
 
         <main className="settings-dialog-main">
-          {sectionHost("general", <GeneralSettings sessionId={sessionId} onSessionReloaded={onSessionReloaded} quoteSelectionEnabled={quoteSelectionEnabled} onQuoteSelectionChange={onQuoteSelectionChange} voiceOutputSupported={voiceOutputSupported} voiceOutputEnabled={voiceOutputEnabled} onVoiceOutputToggle={onVoiceOutputToggle} voiceOutputAutoSpeak={voiceOutputAutoSpeak} onVoiceOutputAutoSpeakToggle={onVoiceOutputAutoSpeakToggle} voiceNeural={voiceNeural} onVoiceNeuralToggle={onVoiceNeuralToggle} voiceNeuralVoice={voiceNeuralVoice} onVoiceNeuralVoiceChange={onVoiceNeuralVoiceChange} onVoiceNeuralVoicePreview={onVoiceNeuralVoicePreview} voiceRate={voiceRate} onVoiceRateChange={onVoiceRateChange} voiceInputLocale={voiceInputLocale} onVoiceInputLocaleChange={onVoiceInputLocaleChange} voiceOptions={voiceOptions} selectedVoiceURI={selectedVoiceURI} onVoiceSelect={onVoiceSelect} onVoicePreview={onVoicePreview} />)}
+          {sectionHost("general", <GeneralSettings sessionId={sessionId} onSessionReloaded={onSessionReloaded} quoteSelectionEnabled={quoteSelectionEnabled} onQuoteSelectionChange={onQuoteSelectionChange} voiceOutputSupported={voiceOutputSupported} voiceOutputEnabled={voiceOutputEnabled} onVoiceOutputToggle={onVoiceOutputToggle} voiceOutputAutoSpeak={voiceOutputAutoSpeak} onVoiceOutputAutoSpeakToggle={onVoiceOutputAutoSpeakToggle} voiceNeural={voiceNeural} onVoiceNeuralToggle={onVoiceNeuralToggle} voiceNeuralVoice={voiceNeuralVoice} onVoiceNeuralVoiceChange={onVoiceNeuralVoiceChange} onVoiceNeuralVoicePreview={onVoiceNeuralVoicePreview} voiceRate={voiceRate} onVoiceRateChange={onVoiceRateChange} voiceInputLocale={voiceInputLocale} onVoiceInputLocaleChange={onVoiceInputLocaleChange} voiceAsrBackend={voiceAsrBackend} onVoiceAsrBackendChange={onVoiceAsrBackendChange} voiceOptions={voiceOptions} selectedVoiceURI={selectedVoiceURI} onVoiceSelect={onVoiceSelect} onVoicePreview={onVoicePreview} />)}
           {sectionHost("models", <ModelsConfig embedded cwd={cwd} onClose={onClose} />)}
           {cwd && sectionHost("skills", <SkillsConfig embedded key={cwd} cwd={cwd} onClose={onClose} />)}
           {cwd && sectionHost("agents", <AgentsConfig embedded key={cwd} cwd={cwd} sessionId={sessionId} onClose={onClose} onReloaded={onSessionReloaded} />)}

@@ -631,28 +631,40 @@ export function getLatestModelChange(entries: SessionEntry[]): SessionContext["m
   return null;
 }
 
-function getSessionSettings(entries: SessionEntry[], leafId?: string | null): Pick<SessionContext, "thinkingLevel" | "model"> {
+function getSessionSettings(
+  entries: SessionEntry[],
+  leafId: string | null | undefined,
+  byId: Map<string, SessionEntry>,
+): Pick<SessionContext, "thinkingLevel" | "model"> {
   if (leafId === null) return { thinkingLevel: "off", model: null };
-  const branch = sliceActiveBranch(entries, leafId ?? null, entries.length);
+
+  let current = leafId ? byId.get(leafId) : entries[entries.length - 1];
   let thinkingLevel: string | undefined;
   let responseModel: SessionContext["model"] | undefined;
+  let modelChange: SessionContext["model"] | undefined;
 
-  for (let i = branch.length - 1; i >= 0 && (thinkingLevel === undefined || responseModel === undefined); i--) {
-    const entry = branch[i];
-    if (thinkingLevel === undefined && entry.type === "thinking_level_change") {
-      thinkingLevel = entry.thinkingLevel;
+  // Walk the active branch backwards only until the needed metadata is found.
+  // The history window and this lookup share one id index; avoid materializing
+  // the entire branch a second time for long sessions.
+  while (current && (thinkingLevel === undefined || responseModel === undefined || modelChange === undefined)) {
+    if (thinkingLevel === undefined && current.type === "thinking_level_change") {
+      thinkingLevel = current.thinkingLevel;
     }
-    if (responseModel === undefined && entry.type === "message" && entry.message.role === "assistant") {
-      const message = entry.message as { provider?: unknown; model?: unknown };
+    if (modelChange === undefined && current.type === "model_change") {
+      modelChange = { provider: current.provider, modelId: current.modelId };
+    }
+    if (responseModel === undefined && current.type === "message" && current.message.role === "assistant") {
+      const message = current.message as { provider?: unknown; model?: unknown };
       if (typeof message.provider === "string" && typeof message.model === "string") {
         responseModel = { provider: message.provider, modelId: message.model };
       }
     }
+    current = current.parentId ? byId.get(current.parentId) : undefined;
   }
 
   return {
     thinkingLevel: thinkingLevel ?? "off",
-    model: getLatestModelChange(branch) ?? responseModel ?? null,
+    model: modelChange ?? responseModel ?? null,
   };
 }
 
@@ -671,10 +683,15 @@ export function buildSessionContext(
   options: BuildSessionContextOptions = {},
 ): SessionContext {
   const { tail, excludeLeaf } = options;
+  // Build the entry index once; both tail extraction and metadata lookup use it.
+  const byId = new Map<string, SessionEntry>();
+  if (leafId !== null) {
+    for (const entry of entries) byId.set(entry.id, entry);
+  }
   // History pages retain the original branch order, including compacted messages.
   // SDK context filtering can drop a page's messages when firstKeptEntryId is outside it.
-  const sliced = leafId === null ? [] : sliceActiveBranch(
-    entries, leafId ?? null, tail && tail > 0 ? tail : entries.length, excludeLeaf,
+  const sliced = leafId === null ? [] : sliceActiveBranchWithIndex(
+    entries, byId, leafId ?? null, tail && tail > 0 ? tail : entries.length, excludeLeaf,
   );
   const hasMore = Boolean(tail && tail > 0 && sliced[0]?.parentId);
 
@@ -694,7 +711,7 @@ export function buildSessionContext(
     entryIds,
     oldestEntryId: sliced[0]?.id ?? null,
     hasMore,
-    ...getSessionSettings(entries, leafId),
+    ...getSessionSettings(entries, leafId, byId),
   };
 }
 
@@ -728,15 +745,14 @@ const rawWindowCap = (tail: number) => Math.max(MIN_RAW_WINDOW_ENTRIES, tail * 6
  * recursive walk would overflow the stack. The result is still a valid prefix
  * of the active branch — older history is loaded on demand via pagination.
  */
-export function sliceActiveBranch(
+function sliceActiveBranchWithIndex(
   entries: SessionEntry[],
+  byId: Map<string, SessionEntry>,
   leafId: string | null,
   tail: number,
   excludeLeaf = false,
 ): SessionEntry[] {
   if (tail <= 0) return entries;
-  const byId = new Map<string, SessionEntry>();
-  for (const e of entries) byId.set(e.id, e);
 
   let leaf = leafId ? byId.get(leafId) : entries[entries.length - 1];
   // Pagination: `before` is the oldest entry already loaded, so the next page
@@ -756,6 +772,19 @@ export function sliceActiveBranch(
   chain.reverse();
   return chain;
 }
+
+export function sliceActiveBranch(
+  entries: SessionEntry[],
+  leafId: string | null,
+  tail: number,
+  excludeLeaf = false,
+): SessionEntry[] {
+  if (tail <= 0) return entries;
+  const byId = new Map<string, SessionEntry>();
+  for (const entry of entries) byId.set(entry.id, entry);
+  return sliceActiveBranchWithIndex(entries, byId, leafId, tail, excludeLeaf);
+}
+
 function parseEntryTimestamp(timestamp: string): number | undefined {
   const parsed = Date.parse(timestamp);
   return Number.isNaN(parsed) ? undefined : parsed;

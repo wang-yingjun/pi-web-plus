@@ -175,6 +175,13 @@ html.dark .catppuccin-file-icon {
   box-sizing: border-box;
 }
 
+/* Keep Safari/WebKit text inflation from enlarging individual chat rows.
+   Explicit chat font preferences and browser zoom still apply normally. */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
 html, body {
   width: 100%;
   height: 100vh;

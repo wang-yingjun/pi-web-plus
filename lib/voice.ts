@@ -13,6 +13,7 @@ export const VOICE_OUTPUT_ENABLED_KEY = "pi-voice-output-enabled";
 export const VOICE_AUTO_SPEAK_KEY = "pi-voice-auto-speak";
 export const VOICE_RATE_KEY = "pi-voice-rate";
 export const VOICE_INPUT_LOCALE_KEY = "pi-voice-input-locale";
+export const VOICE_ASR_BACKEND_KEY = "pi-voice-asr-backend";
 export const VOICE_OUTPUT_VOICE_KEY = "pi-voice-output-voice";
 export const VOICE_HANDS_FREE_KEY = "pi-voice-hands-free";
 export const VOICE_NEURAL_KEY = "pi-voice-neural";
@@ -155,6 +156,26 @@ export function readStoredVoiceInputLocale(): VoiceLocale {
     return normalizeVoiceInputLocale(window.localStorage.getItem(VOICE_INPUT_LOCALE_KEY));
   } catch {
     return DEFAULT_VOICE_INPUT_LOCALE;
+  }
+}
+
+export type VoiceAsrBackend = "auto" | "server" | "browser";
+export const VOICE_ASR_BACKENDS: ReadonlyArray<{ id: VoiceAsrBackend; label: string }> = [
+  { id: "auto", label: "自动（优先服务端 Whisper）" },
+  { id: "server", label: "服务端 Whisper（准确、有标点）" },
+  { id: "browser", label: "浏览器识别（快速、无标点）" },
+];
+
+export function normalizeVoiceAsrBackend(value: unknown): VoiceAsrBackend {
+  return ["auto", "server", "browser"].includes(value as string) ? (value as VoiceAsrBackend) : "browser";
+}
+
+export function readStoredVoiceAsrBackend(): VoiceAsrBackend {
+  if (typeof window === "undefined") return "browser";
+  try {
+    return normalizeVoiceAsrBackend(window.localStorage.getItem(VOICE_ASR_BACKEND_KEY));
+  } catch {
+    return "browser";
   }
 }
 

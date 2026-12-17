@@ -30,7 +30,6 @@ const FALLBACK_JOB_MODELS: Array<{ provider: string; modelId: string }> = [
   { provider: "deepseek", modelId: "deepseek-flash" },
   { provider: "ark", modelId: "glm-5.3" },
   { provider: "ark", modelId: "deepseek-v4.1-flash" },
-  { provider: "gpt-relay", modelId: "gpt-6.1-sol" },
 ];
 
 function isRetryableModelError(message: string): boolean {

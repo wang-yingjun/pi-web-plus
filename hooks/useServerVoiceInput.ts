@@ -84,37 +84,6 @@ export function useServerVoiceInput({ locale, onTranscript, onError, onAvailabil
     }
   }, [onAvailability]);
 
-  const flushUtterance = useCallback(() => {
-    const recorder = recorderRef.current;
-    if (!recorder || recorder.state === "inactive") return;
-    
-    lastFlushAtRef.current = Date.now();
-    const hadSpeech = sawSpeechRef.current;
-    sawSpeechRef.current = false;
-    
-    recorder.onstop = () => {
-      if (!wantListeningRef.current) return;
-      const blob = new Blob(chunksRef.current, { type: recorder.mimeType || "audio/webm" });
-      chunksRef.current = [];
-      chunkSizesRef.current = [];
-      
-      // 只转写有内容的录音（> 2KB，约 2 秒静音的最小容器）
-      if (hadSpeech && blob.size > 2000) {
-        void transcribe(blob);
-      }
-      
-      // 换一个新的 recorder 开始下一段
-      const stream = streamRef.current;
-      if (stream) {
-        const next = createRecorder(stream);
-        if (next) recorderRef.current = next;
-        else onErrorRef.current?.("audio-capture");
-      }
-    };
-    
-    try { recorder.stop(); } catch {}
-  }, [transcribe]);
-
   const createRecorder = useCallback((stream: MediaStream): MediaRecorder | null => {
     try {
       // 关键修复：显式指定 opus 编码，避免默认使用 PCM 导致巨块
@@ -146,9 +115,15 @@ export function useServerVoiceInput({ locale, onTranscript, onError, onAvailabil
         }
         
         // 检测语音
-        if (window1s > SPEECH_WINDOW_BYTES && window1s > quietWindowRef.current * SPEECH_ABOVE_QUIET) {
+        const isSpeech = window1s > SPEECH_WINDOW_BYTES && window1s > quietWindowRef.current * SPEECH_ABOVE_QUIET;
+        if (isSpeech) {
           sawSpeechRef.current = true;
           lastSpeechAtRef.current = Date.now();
+        }
+        
+        // 每5个块打印一次诊断（避免刷屏）
+        if (sizes.length % 5 === 0) {
+          console.log(`[voice] chunk=${event.data.size}B win1s=${window1s}B quiet=${quietWindowRef.current.toFixed(0)} speech=${isSpeech}`);
         }
       });
       
@@ -160,20 +135,58 @@ export function useServerVoiceInput({ locale, onTranscript, onError, onAvailabil
     }
   }, []);
 
+  const flushUtterance = useCallback(() => {
+    const recorder = recorderRef.current;
+    if (!recorder || recorder.state === "inactive") return;
+    
+    console.log('[voice] flushUtterance() called, sawSpeech=', sawSpeechRef.current);
+    lastFlushAtRef.current = Date.now();
+    const hadSpeech = sawSpeechRef.current;
+    sawSpeechRef.current = false;
+    
+    recorder.onstop = () => {
+      if (!wantListeningRef.current) return;
+      const blob = new Blob(chunksRef.current, { type: recorder.mimeType || "audio/webm" });
+      chunksRef.current = [];
+      chunkSizesRef.current = [];
+      
+      // 只转写有内容的录音（> 2KB，约 2 秒静音的最小容器）
+      if (hadSpeech && blob.size > 2000) {
+        void transcribe(blob);
+      }
+      
+      // 换一个新的 recorder 开始下一段
+      const stream = streamRef.current;
+      if (stream) {
+        const next = createRecorder(stream);
+        if (next) recorderRef.current = next;
+        else onErrorRef.current?.("audio-capture");
+      }
+    };
+    
+    try { recorder.stop(); } catch {}
+  }, [transcribe, createRecorder]);
+
   const start = useCallback(() => {
     if (wantListeningRef.current) return;
+    console.log('[voice] start() called');
+    wantListeningRef.current = true;  // 立即设置，避免异步期间被取消
     lastFlushAtRef.current = 0;
     
     (async () => {
       let stream: MediaStream;
       try {
+        console.log('[voice] requesting getUserMedia...');
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      } catch {
+        console.log('[voice] getUserMedia OK');
+      } catch (err) {
+        console.error('[voice] getUserMedia failed:', err);
         onErrorRef.current?.("not-allowed");
         return;
       }
       
       if (!wantListeningRef.current) {
+        console.log('[voice] wantListening=false, stopping stream');
         stream.getTracks().forEach((track) => track.stop());
         return;
       }
@@ -182,17 +195,20 @@ export function useServerVoiceInput({ locale, onTranscript, onError, onAvailabil
       setInterim("");
       
       try {
+        console.log('[voice] creating recorder...');
         const recorder = createRecorder(stream);
         if (!recorder) throw new Error("recorder failed");
         recorderRef.current = recorder;
-      } catch {
+        console.log('[voice] recorder created, mimeType:', recorder.mimeType);
+      } catch (err) {
+        console.error('[voice] createRecorder failed:', err);
         teardown();
         onErrorRef.current?.("audio-capture");
         return;
       }
       
-      wantListeningRef.current = true;
       setListening(true);
+      console.log('[voice] setListening(true)');
       sawSpeechRef.current = false;
       lastSpeechAtRef.current = Date.now();
       

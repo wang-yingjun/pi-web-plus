@@ -33,7 +33,10 @@ import {
   normalizeVoiceInputLocale,
   readStoredVoiceInputLocale,
   VOICE_INPUT_LOCALE_KEY,
+  VOICE_ASR_BACKEND_KEY,
+  readStoredVoiceAsrBackend,
   type VoiceLocale,
+  type VoiceAsrBackend,
 } from "@/lib/voice";
 import { copyText } from "@/lib/clipboard";
 import { sendAgentCommand } from "@/lib/agent-client";
@@ -119,11 +122,20 @@ export function AppShell() {
   // Voice-input recognition language is owned here so the composer button and
   // the Settings panel always agree. Defaults to Simplified Chinese.
   const [voiceInputLocale, setVoiceInputLocaleState] = useState<VoiceLocale>(() => readStoredVoiceInputLocale());
+  const [voiceAsrBackend, setVoiceAsrBackendState] = useState<VoiceAsrBackend>(() => readStoredVoiceAsrBackend());
   const handleVoiceInputLocaleChange = useCallback((next: VoiceLocale) => {
     const normalized = normalizeVoiceInputLocale(next);
     setVoiceInputLocaleState(normalized);
     try {
       localStorage.setItem(VOICE_INPUT_LOCALE_KEY, normalized);
+    } catch {
+      // Browser storage is best-effort.
+    }
+  }, []);
+  const handleVoiceAsrBackendChange = useCallback((next: VoiceAsrBackend) => {
+    setVoiceAsrBackendState(next);
+    try {
+      localStorage.setItem(VOICE_ASR_BACKEND_KEY, next);
     } catch {
       // Browser storage is best-effort.
     }
@@ -2479,6 +2491,7 @@ export function AppShell() {
               getCurrentSpeechText={voiceOutput.getCurrentSpeechText}
               voiceInputLocale={voiceInputLocale}
               onVoiceInputLocaleChange={handleVoiceInputLocaleChange}
+              voiceAsrBackend={voiceAsrBackend}
             />
           ) : initialCwdStatus === "validating" ? (
             <div
@@ -2687,6 +2700,8 @@ export function AppShell() {
         onVoiceRateChange={voiceOutput.onRateChange}
         voiceInputLocale={voiceInputLocale}
         onVoiceInputLocaleChange={handleVoiceInputLocaleChange}
+        voiceAsrBackend={voiceAsrBackend}
+        onVoiceAsrBackendChange={handleVoiceAsrBackendChange}
         voiceOptions={voiceOutput.voices}
         selectedVoiceURI={voiceOutput.selectedVoice?.voiceURI ?? null}
         onVoiceSelect={voiceOutput.onVoiceChange}

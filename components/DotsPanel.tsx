@@ -16,6 +16,8 @@ const STATUS_LABEL = {
   waiting_for_review: "待复核",
   completed: "已完成",
   blocked: "受阻",
+  reconciliation_required: "需核查执行结果",
+  paused: "已暂停",
   cancelled: "已取消"
 };
 const STATUS_COLOR = {
@@ -28,6 +30,8 @@ const STATUS_COLOR = {
   waiting_for_review: "#8a5fbf",
   completed: "#3fbf6f",
   blocked: "#e05252",
+  reconciliation_required: "#e05252",
+  paused: "#8a8f98",
   cancelled: "#8a8f98"
 };
 const ACTION_LABEL = {
@@ -105,7 +109,8 @@ function DotsPanel({
     t: translate
   } = (0, useI18n["useI18n"])();
   const [dots, setDots] = (0, React["useState"])([]);
-  const [plan, setPlan] = (0, React["useState"])(null);
+  const [plans, setPlans] = (0, React["useState"])([]);
+  const [selectedPlanId, setSelectedPlanId] = (0, React["useState"])(null);
   const [events, setEvents] = (0, React["useState"])([]);
   const [selected, setSelected] = (0, React["useState"])(null);
   const [tab, setTab] = (0, React["useState"])("chat");
@@ -122,7 +127,11 @@ function DotsPanel({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       setDots(data.dots ?? []);
-      setPlan(data.plan ?? null);
+      const nextPlans = data.plans ?? (data.plan ? [data.plan] : []);
+      setPlans(nextPlans);
+      setSelectedPlanId(previous => nextPlans.some(item => item.planId === previous)
+        ? previous
+        : data.plan?.planId ?? nextPlans[0]?.planId ?? null);
       setEvents(data.events ?? []);
       setError("");
       setSelected(prev => prev && data.dots?.some(d => d.id === prev) ? prev : data.dots?.[0]?.id ?? null);
@@ -141,6 +150,7 @@ function DotsPanel({
     });
   }, [events.length, tab]);
   const dot = dots.find(d => d.id === selected) ?? null;
+  const plan = plans.find(item => item.planId === selectedPlanId) ?? plans[0] ?? null;
   const tasks = plan?.tasks ?? [];
   const running = tasks.some(task => task.status === "running");
   const sendReply = async () => {
@@ -157,7 +167,9 @@ function DotsPanel({
         },
         body: JSON.stringify({
           text,
-          source: "pi-web"
+          source: "pi-web",
+          planId: plan?.planId,
+          planVersion: plan?.version ?? 1
         })
       });
       const data = await res.json();
@@ -173,6 +185,62 @@ function DotsPanel({
   const runNow = async () => {
     await sendReplyFor("请汇总一下当前项目进展，并建议下一步");
   };
+  const retryTask = async task => {
+    if (!plan?.planId || !task?.taskId) {
+      setStatus("⚠️ 缺少 planId 或 taskId，无法安全重试");
+      return;
+    }
+    if (!window.confirm("请先检查关联 Session，确认上次执行结果及可能产生的副作用。是否明确要求重新派发此任务？")) return;
+    setBusy(true);
+    setStatus("");
+    try {
+      const res = await fetch("/api/dot/v2/message", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "重试任务", source: "pi-web", planId: plan.planId, planVersion: plan.version ?? 1, taskId: task.taskId }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setStatus("✅ 已明确要求重试");
+      await refresh();
+    } catch (err) {
+      setStatus(`⚠️ ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const reviewTask = async (task, decision) => {
+    if (!plan?.planId || !task?.taskId) {
+      setStatus("⚠️ 缺少 planId 或 taskId，无法更新验收状态");
+      return;
+    }
+    const note = decision === "rework" ? window.prompt("请说明需要修改的内容：") : "";
+    if (decision === "rework" && !note?.trim()) return;
+    setBusy(true);
+    setStatus("");
+    try {
+      const res = await fetch("/api/dot/v2/message", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: decision === "accept" ? "验收通过任务" : "退回重做任务",
+          source: "pi-web",
+          planId: plan.planId,
+          planVersion: plan.version ?? 1,
+          taskId: task.taskId,
+          note,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setStatus(decision === "accept" ? "✅ 已验收" : "✅ 已退回重做");
+      await refresh();
+    } catch (err) {
+      setStatus(`⚠️ ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
   const sendReplyFor = async command => {
     setBusy(true);
     setStatus("");
@@ -184,7 +252,9 @@ function DotsPanel({
         },
         body: JSON.stringify({
           text: command,
-          source: "pi-web"
+          source: "pi-web",
+          planId: plan?.planId,
+          planVersion: plan?.version ?? 1
         })
       });
       const data = await res.json();
@@ -274,7 +344,7 @@ function DotsPanel({
               }}>{/*#__PURE__*/<span style={{
                   fontSize: 16,
                   fontWeight: 600
-                }}>{dot.name}</span>}{/*#__PURE__*/<StatusBadge status={plan?.status ?? "planning"} />}{running ? /*#__PURE__*/<span style={{
+                }}>{dot.name}</span>}{plans.length > 1 ? /*#__PURE__*/<select aria-label="选择计划" value={selectedPlanId ?? ""} onChange={event => setSelectedPlanId(event.target.value)} style={{ maxWidth: 220, padding: "5px 8px", borderRadius: 7, border: "1px solid var(--border)", background: "var(--bg-panel)", color: "var(--text)", fontSize: 12 }}>{plans.map(item => <option key={item.planId} value={item.planId}>{item.goal} · {STATUS_LABEL[item.status] ?? item.status}</option>)}</select> : null}{/*#__PURE__*/<StatusBadge status={plan?.status ?? "planning"} />}{running ? /*#__PURE__*/<span style={{
                   fontSize: 11,
                   color: "#3f7fbf"
                 }}>● 执行中</span> : null}</div>}{/*#__PURE__*/<div style={{
@@ -291,7 +361,7 @@ function DotsPanel({
               fontSize: 12,
               marginTop: 8,
               color: "var(--text)"
-            }}>🎯 {plan.goal}</div> : null}</div>}{/*#__PURE__*/<div style={{
+            }}>🎯 {plan.goal} <span style={{ color: "var(--text-muted)", fontSize: 10 }}>· v{plan.version ?? 1}</span></div> : null}</div>}{/*#__PURE__*/<div style={{
             display: "grid",
             gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))",
             gap: 8,
@@ -360,7 +430,7 @@ function DotsPanel({
                   fontSize: 11.5,
                   color: "#e05252",
                   marginTop: 6
-                }}>⚠️ {task.error}</div> : null}{task.lastProgress ? /*#__PURE__*/<div style={{
+                }}>⚠️ {task.error}</div> : null}{task.status === "reconciliation_required" || task.status === "blocked" ? task.action === "dispatch" && task.taskId ? /*#__PURE__*/<button type="button" disabled={busy} onClick={() => void retryTask(task)} style={{ ...btnStyle(busy), marginTop: 8 }}>核查后明确重试</button> : null : null}{task.status === "waiting_for_review" ? /*#__PURE__*/<div style={{ display: "flex", gap: 8, marginTop: 8 }}><button type="button" disabled={busy} onClick={() => void reviewTask(task, "accept")} style={btnStyle(busy)}>验收通过</button><button type="button" disabled={busy} onClick={() => void reviewTask(task, "rework")} style={btnStyle(busy)}>退回修改</button></div> : null}{task.lastProgress ? /*#__PURE__*/<div style={{
                   fontSize: 11.5,
                   color: "var(--text-muted)",
                   marginTop: 6,

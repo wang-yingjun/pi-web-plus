@@ -1,5 +1,6 @@
-import { readdirSync, readFileSync, existsSync, appendFileSync, mkdirSync, statSync } from "node:fs";
-import { join, basename } from "node:path";
+import { readdirSync, readFileSync, existsSync, statSync, realpathSync, openSync, writeSync, closeSync, constants } from "node:fs";
+import { join, basename, resolve } from "node:path";
+import { isPathWithin } from "./path-containment";
 import { homedir } from "node:os";
 import { listScheduledJobs } from "./scheduled-jobs";
 
@@ -137,13 +138,36 @@ export function listDots(): DotStatus[] {
   return dots;
 }
 
-/** Append a decision/instruction from the panel to the dot's inbox/reply.md. */
+function resolveRegisteredDotDirectory(dir: string): { directory: string; inbox: string } {
+  const candidate = resolve(dir);
+  const root = realpathSync(getDotsRoot());
+  const directory = realpathSync(candidate);
+  if (!isPathWithin(root, directory) || directory === root) throw new Error("Invalid dot directory");
+  const registered = listDots().some(dot => resolve(dot.dir) === candidate);
+  if (!registered) throw new Error("Dot directory is not a registered workspace");
+  const inbox = realpathSync(join(directory, "inbox"));
+  if (!isPathWithin(directory, inbox)) throw new Error("Dot inbox escapes its workspace");
+  return { directory, inbox };
+}
+
+export function isRegisteredDotDirectory(dir: string): boolean {
+  try {
+    resolveRegisteredDotDirectory(dir);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Append a decision/instruction only to a registered Dot workspace. */
 export function appendDotReply(dir: string, text: string): void {
-  const inbox = join(dir, "inbox");
-  mkdirSync(inbox, { recursive: true });
-  appendFileSync(
-    join(inbox, "reply.md"),
-    `\n\n## 面板回复 ${new Date().toISOString()}\n\n${text}\n`,
-    "utf8",
-  );
+  const { inbox } = resolveRegisteredDotDirectory(dir);
+  const file = join(inbox, "reply.md");
+  const noFollow = constants.O_NOFOLLOW ?? 0;
+  const fd = openSync(file, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | noFollow, 0o600);
+  try {
+    writeSync(fd, `\n\n## 面板回复 ${new Date().toISOString()}\n\n${text}\n`, undefined, "utf8");
+  } finally {
+    closeSync(fd);
+  }
 }

@@ -4,7 +4,8 @@
 import * as fs from "node:fs";
 import * as rpc_manager from "@/lib/rpc-manager";
 import * as dot_events from "@/lib/dot-events";
-import * as dot_routing from "@/lib/dot-routing";
+import { createKeyedLock } from "@/lib/keyed-lock";
+const withSessionLock = createKeyedLock();
 function latestAssistantText(sessionFile) {
   try {
     for (const line of (0, fs["readFileSync"])(sessionFile, "utf8").trim().split("\n").reverse()) {
@@ -31,24 +32,16 @@ async function waitForIdle(session, timeoutMs = WAIT_FOR_IDLE_MS) {
   }
 }
 async function dispatchToExistingSession(target) {
+  return withSessionLock(target.sessionId, () => dispatchToExistingSessionLocked(target));
+}
+async function dispatchToExistingSessionLocked(target) {
   const prompt = ["你是被项目进展 Dot 调度的执行 Agent。", `任务 ID：${target.taskId}`, "请在当前项目目录和当前 Session 上下文中执行下面的子任务。不要切换到 Dot 工作区，不要创建孤立工作区。", "完成后返回：已完成工作、证据/文件路径、未完成事项、风险和建议的下一步。", `子任务：${target.task}`].join("\n\n");
-  let started = await (0, rpc_manager["startRpcSession"])(target.sessionId, target.sessionFile, undefined, {
+  const started = await (0, rpc_manager["startRpcSession"])(target.sessionId, target.sessionFile, undefined, {
     suppressCompletionNotifications: true
   });
-  try {
-    await waitForIdle(started.session);
-  } catch {
-    // A wrapper can be left "running" by an aborted earlier attempt. That is a
-    // stale in-process state, not a live turn: recycle the runtime and reopen
-    // the same transcript, which preserves the session's full history.
-    try {
-      await started.session.shutdown();
-    } catch {}
-    started = await (0, rpc_manager["startRpcSession"])(target.sessionId, target.sessionFile, undefined, {
-      suppressCompletionNotifications: true
-    });
-    await waitForIdle(started.session, 30_000);
-  }
+  // Never shut down or recycle a project Session merely because it is busy.
+  // It may belong to the user; fail safely and let the user retry later.
+  await waitForIdle(started.session);
   await new Promise((resolve, reject) => {
     let done = false;
     const timer = setTimeout(() => {
@@ -84,16 +77,6 @@ async function dispatchToExistingSession(target) {
     });
   });
   const text = latestAssistantText(started.session.sessionFile);
-  (0, dot_routing["saveDotTaskIndex"])({
-    taskId: target.taskId,
-    title: target.task,
-    projectPath: target.cwd,
-    sessionId: target.sessionId,
-    sessionFile: target.sessionFile,
-    status: "running",
-    lastProgress: text.slice(0, 2000),
-    assignedAgent: `existing-session:${target.sessionId}`
-  });
   (0, dot_events["appendDotEvent"])({
     type: "progress",
     source: "pi-web",

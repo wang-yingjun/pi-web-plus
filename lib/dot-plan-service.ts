@@ -6,6 +6,7 @@ import * as crypto from "node:crypto";
 import * as rpc_manager from "@/lib/rpc-manager";
 import * as dot_state from "@/lib/dot-state";
 import * as dot_orchestrator_v2 from "@/lib/dot-orchestrator-v2";
+import * as dot_permissions from "@/lib/dot-permissions";
 const DOT_DIR = "/Users/yingjunwang/pi-cwd/project-progress-dot";
 const SESSION_ID = "dot-shared-assistant";
 const SESSION_FILE = "/Users/yingjunwang/.pi/wechat/dot-shared-session.json";
@@ -57,9 +58,11 @@ async function createV2GoalPlan(goal, source) {
     nextCheckAt: ""
   }), `用户目标：${goal}`].join("\n\n");
   const started = await (0, rpc_manager["startRpcSession"])(SESSION_ID, readSharedFile(), undefined, {
+    exactToolNames: dot_permissions["DOT_READONLY_TOOL_NAMES"],
     suppressCompletionNotifications: true
   });
   if (started.session.isRunning()) throw new Error("Dot 当前正在处理另一条消息，请稍后重试");
+  await (0, dot_permissions["enforceDotReadOnlyTools"])(started.session);
   await new Promise((resolve, reject) => {
     let done = false;
     const timer = setTimeout(() => {

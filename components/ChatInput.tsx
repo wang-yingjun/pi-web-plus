@@ -36,12 +36,15 @@ import {
   normalizeVoiceInputLocale,
   readStoredToggle,
   readStoredVoiceInputLocale,
+  readStoredVoiceAsrBackend,
   VOICE_INPUT_ENABLED_KEY,
   VOICE_INPUT_LOCALES,
   VOICE_INPUT_LOCALE_KEY,
+  VOICE_ASR_BACKEND_KEY,
   VOICE_HANDS_FREE_KEY,
   VOICE_HANDS_FREE_SILENCE_MS,
   type VoiceLocale,
+  type VoiceAsrBackend,
 } from "@/lib/voice";
 import type { ToolPreset } from "@/lib/tool-presets";
 import { SelectorRow } from "./SelectorRow";
@@ -120,6 +123,7 @@ interface Props {
   /** Speech-recognition language, owned by AppShell so Settings stays in sync. */
   voiceInputLocale?: VoiceLocale;
   onVoiceInputLocaleChange?: (locale: VoiceLocale) => void;
+  voiceAsrBackend?: VoiceAsrBackend;
   /** Text currently/recently spoken — used to filter microphone echo. */
   getCurrentSpeechText?: () => string;
   draftKey?: string;
@@ -602,7 +606,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   soundEnabled, onSoundToggle, onAudioUnlock,
   voiceOutputEnabled, voiceOutputSupported, voiceOutputSpeaking, onVoiceOutputToggle, onVoiceOutputStop, onVoiceOutputSpeakLatest,
   voiceOutputAutoSpeak, onVoiceOutputAutoSpeakToggle,
-  voiceInputLocale, onVoiceInputLocaleChange, getCurrentSpeechText,
+  voiceInputLocale, onVoiceInputLocaleChange, voiceAsrBackend, getCurrentSpeechText,
   onPromptWithStreamingBehavior,
   draftKey,
   cwd,
@@ -621,6 +625,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   // while the agent streams or the reply is spoken, resume when quiet again.
   const [handsFree, setHandsFree] = useState(() => readStoredToggle(VOICE_HANDS_FREE_KEY, false));
   const activeVoiceInputLocale = voiceInputLocale ?? readStoredVoiceInputLocale();
+  const activeVoiceAsrBackend = voiceAsrBackend ?? readStoredVoiceAsrBackend();
   const [toolDropdownOpen, setToolDropdownOpen] = useState(false);
   const [thinkingDropdownOpen, setThinkingDropdownOpen] = useState(false);
   const [controlsMenuOpen, setControlsMenuOpen] = useState(false);
@@ -747,7 +752,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
   const { supported: voiceInputSupported, listening: voiceListening, toggle: toggleVoiceInput, stop: stopVoiceInput, start: startVoiceInput, reset: resetVoiceInput } = useVoiceInput({
     locale: activeVoiceInputLocale,
-    backend: "server",
+    backend: activeVoiceAsrBackend,
     onTranscript: applyVoiceTranscript,
     onError: handleVoiceError,
   });
@@ -806,6 +811,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       handsFreeStartedRef.current = false;
       setHandsFree(false);
       try { window.localStorage.setItem(VOICE_HANDS_FREE_KEY, "false"); } catch { /* best-effort */ }
+      // Auto-speak follows hands-free: leaving the mode also silences replies.
+      if (voiceOutputAutoSpeak !== false && onVoiceOutputAutoSpeakToggle) onVoiceOutputAutoSpeakToggle(false);
       stopVoiceInput();
       voiceBaseRef.current = null;
       lastDictationRef.current = "";
@@ -824,6 +831,15 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     voiceBaseRef.current = { before: current.slice(0, caret), after: current.slice(caret) };
     startVoiceInput();
   }, [stopVoiceInput, startVoiceInput, voiceOutputAutoSpeak, onVoiceOutputAutoSpeakToggle]);
+
+  // Auto-speak is owned by hands-free mode: whenever hands-free is off (on
+  // mount, after a page reload, or after toggling it off), auto-speak is
+  // forced back off so replies are never read aloud outside the loop.
+  useEffect(() => {
+    if (voiceOutputAutoSpeak !== handsFree && onVoiceOutputAutoSpeakToggle) {
+      onVoiceOutputAutoSpeakToggle(handsFree);
+    }
+  }, [handsFree, voiceOutputAutoSpeak, onVoiceOutputAutoSpeakToggle]);
 
   // Hands-free keeps the microphone open at all times (streaming and playback
   // alike); speech during playback is filtered for echo in the transcript
