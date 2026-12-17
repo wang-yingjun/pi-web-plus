@@ -1629,6 +1629,11 @@ span.token.table {
   50% { opacity: 0.5; }
 }
 
+@keyframes pi-voice-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.8); }
+}
+
 @keyframes notice-shelf-in {
   from {
     opacity: 0;

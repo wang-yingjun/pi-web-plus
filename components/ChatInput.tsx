@@ -27,6 +27,17 @@ import { ImagePreview } from "./ImagePreview";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useI18n } from "@/hooks/useI18n";
 import { useChatAppearance } from "@/hooks/useChatAppearance";
+import { useVoiceInput } from "@/hooks/useVoiceInput";
+import {
+  appendTranscript,
+  normalizeVoiceInputLocale,
+  readStoredToggle,
+  readStoredVoiceInputLocale,
+  VOICE_INPUT_ENABLED_KEY,
+  VOICE_INPUT_LOCALES,
+  VOICE_INPUT_LOCALE_KEY,
+  type VoiceLocale,
+} from "@/lib/voice";
 import type { ToolPreset } from "@/lib/tool-presets";
 import { ModelSelector, type ModelSelectorOption } from "./ModelSelector";
 
@@ -565,6 +576,12 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const { fontSize } = useChatAppearance();
   const isMobile = useIsMobile();
   const [value, setValue] = useState(() => (draftKey ? getDraft(draftKey)?.value ?? "" : ""));
+  // Voice input has no separate on/off setting: the microphone button is the
+  // control, and it only renders when the browser supports recognition.
+  const [voiceInputEnabled] = useState(() => readStoredToggle(VOICE_INPUT_ENABLED_KEY, true));
+  const [voiceInputMenuOpen, setVoiceInputMenuOpen] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voiceInputLocale, setVoiceInputLocale] = useState<VoiceLocale>(() => readStoredVoiceInputLocale());
   const [toolDropdownOpen, setToolDropdownOpen] = useState(false);
   const [thinkingDropdownOpen, setThinkingDropdownOpen] = useState(false);
   const [controlsMenuOpen, setControlsMenuOpen] = useState(false);
@@ -601,6 +618,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const toolDropdownRef = useRef<HTMLDivElement>(null);
   const thinkingDropdownRef = useRef<HTMLDivElement>(null);
   const controlsMenuRef = useRef<HTMLDivElement>(null);
+  const voiceInputMenuRef = useRef<HTMLDivElement>(null);
   const historyMenuRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const isComposingRef = useRef(false);
@@ -617,8 +635,78 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const valueRef = useRef(value);
   const attachedImagesRef = useRef(attachedImages);
   const pendingImageCountRef = useRef(0);
+  // Snapshot of the composer text (and caret) taken when dictation starts, so
+  // each interim transcript replaces the previous guess instead of stacking.
+  const voiceBaseRef = useRef<{ before: string; after: string } | null>(null);
   valueRef.current = value;
   attachedImagesRef.current = attachedImages;
+
+  const applyVoiceTranscript = useCallback((transcript: string) => {
+    const base = voiceBaseRef.current;
+    if (!base) return;
+    const merged = appendTranscript(base.before, transcript);
+    // Keep a separating space before text that followed the caret in Latin
+    // runs; Chinese does not need one.
+    const needsSpace = base.after
+      && /[A-Za-z0-9]$/u.test(merged)
+      && /^[A-Za-z0-9]/u.test(base.after);
+    const next = `${merged}${needsSpace ? " " : ""}${base.after}`;
+    valueRef.current = next;
+    setValue(next);
+    setAtQuery(null);
+    requestAnimationFrame(() => {
+      const ta = textareaRef.current;
+      if (!ta) return;
+      ta.style.height = "auto";
+      ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
+    });
+  }, []);
+
+  const handleVoiceError = useCallback((code: string) => {
+    setVoiceError(code);
+  }, []);
+
+  const { supported: voiceInputSupported, listening: voiceListening, stop: stopVoiceInput, start: startVoiceInput } = useVoiceInput({
+    locale: voiceInputLocale,
+    onTranscript: applyVoiceTranscript,
+    onError: handleVoiceError,
+  });
+
+  const handleVoiceInputLocaleChange = useCallback((next: VoiceLocale) => {
+    const normalized = normalizeVoiceInputLocale(next);
+    setVoiceInputMenuOpen(false);
+    setVoiceInputLocale(normalized);
+    try {
+      window.localStorage.setItem(VOICE_INPUT_LOCALE_KEY, normalized);
+    } catch {
+      // Persisting is best-effort.
+    }
+  }, []);
+
+  // Close the recognition-language menu on an outside click.
+  useEffect(() => {
+    if (!voiceInputMenuOpen) return;
+    const handler = (event: MouseEvent) => {
+      if (voiceInputMenuRef.current?.contains(event.target as Node)) return;
+      setVoiceInputMenuOpen(false);
+    };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, [voiceInputMenuOpen]);
+
+  const handleVoiceToggle = useCallback(() => {
+    if (voiceListening) {
+      stopVoiceInput();
+      voiceBaseRef.current = null;
+      return;
+    }
+    setVoiceError(null);
+    const ta = textareaRef.current;
+    const current = ta ? ta.value : valueRef.current;
+    const caret = ta?.selectionStart ?? current.length;
+    voiceBaseRef.current = { before: current.slice(0, caret), after: current.slice(caret) };
+    startVoiceInput();
+  }, [startVoiceInput, stopVoiceInput, voiceListening]);
 
   useImperativeHandle(ref, () => ({
     insertIfEmpty(text: string) {
@@ -2266,6 +2354,19 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           </div>
         )}
 
+        {/* Voice input status: listening indicator or last error */}
+        {voiceListening && (
+          <div className="text-xs px-2 py-1" style={{ color: "#ef4444", marginTop: 4, display: "flex", alignItems: "center", gap: 6 }}>
+            <span style={{ width: 7, height: 7, borderRadius: "50%", background: "#ef4444", display: "inline-block", animation: "pi-voice-pulse 1.2s ease-in-out infinite" }} />
+            {t("chat.voiceListening")}
+          </div>
+        )}
+        {!voiceListening && voiceError && (
+          <div className="text-xs px-2 py-1" style={{ color: "#ef4444", marginTop: 4 }}>
+            {t("chat.voiceError", { error: voiceError })}
+          </div>
+        )}
+
         {/* Bottom bar: left | center (context) | right */}
         {!compact && <div style={{
           marginTop: 8,
@@ -2305,6 +2406,97 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 <polyline points="21 15 16 10 5 21" />
               </svg>
             </button>
+            {voiceInputEnabled && voiceInputSupported && (
+              <div ref={voiceInputMenuRef} style={{ position: "relative", flexShrink: 0, display: "flex", alignItems: "center" }}>
+                <button
+                  type="button"
+                  onClick={handleVoiceToggle}
+                  onContextMenu={(e) => {
+                    // Right-click / long-press opens the language picker.
+                    e.preventDefault();
+                    setVoiceInputMenuOpen((open) => !open);
+                  }}
+                  title={`${voiceListening ? t("chat.stopVoiceInput") : t("chat.startVoiceInput")} · ${voiceInputLocale}`}
+                  aria-label={voiceListening ? t("chat.stopVoiceInput") : t("chat.startVoiceInput")}
+                  aria-pressed={voiceListening}
+                  style={{
+                    flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center",
+                    width: 32, height: 32, padding: 0,
+                    background: voiceListening ? "rgba(239,68,68,0.12)" : "none",
+                    border: voiceListening ? "1px solid rgba(239,68,68,0.4)" : "none",
+                    borderRadius: 9,
+                    color: voiceListening ? "#ef4444" : "var(--text-muted)",
+                    cursor: "pointer",
+                    transition: "background 0.12s, color 0.12s, border-color 0.12s",
+                  }}
+                  onMouseEnter={(e) => {
+                    if (voiceListening) return;
+                    e.currentTarget.style.background = "var(--bg-hover)";
+                    e.currentTarget.style.color = "var(--text)";
+                  }}
+                  onMouseLeave={(e) => {
+                    if (voiceListening) return;
+                    e.currentTarget.style.background = "none";
+                    e.currentTarget.style.color = "var(--text-muted)";
+                  }}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="9" y="2" width="6" height="12" rx="3" />
+                    <path d="M5 10a7 7 0 0 0 14 0" />
+                    <line x1="12" y1="19" x2="12" y2="22" />
+                    <line x1="8" y1="22" x2="16" y2="22" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVoiceInputMenuOpen((open) => !open)}
+                  aria-label={t("chat.voiceInputLanguage")}
+                  aria-expanded={voiceInputMenuOpen}
+                  title={t("chat.voiceInputLanguage")}
+                  style={{
+                    flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center",
+                    width: 14, height: 32, padding: 0,
+                    background: "none", border: "none", borderRadius: 6,
+                    color: "var(--text-dim)", cursor: "pointer",
+                  }}
+                >
+                  <svg width="8" height="8" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                    <polyline points="2 4 5 7 8 4" />
+                  </svg>
+                </button>
+                {voiceInputMenuOpen && (
+                  <div
+                    role="menu"
+                    style={{
+                      position: "absolute", bottom: "calc(100% + 6px)", left: 0, zIndex: 100,
+                      background: "var(--bg)", border: "1px solid var(--border)",
+                      borderRadius: 8, boxShadow: "0 -4px 16px rgba(0,0,0,0.10)",
+                      overflow: "hidden", minWidth: 160,
+                    }}
+                  >
+                    {VOICE_INPUT_LOCALES.map((option) => (
+                      <button
+                        key={option.id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={voiceInputLocale === option.id}
+                        onClick={() => handleVoiceInputLocaleChange(option.id)}
+                        style={{
+                          display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10,
+                          width: "100%", padding: "8px 12px",
+                          background: voiceInputLocale === option.id ? "var(--bg-selected)" : "none",
+                          border: "none", color: "var(--text)",
+                          cursor: "pointer", fontSize: 12, textAlign: "left",
+                        }}
+                      >
+                        <span>{option.label}</span>
+                        <span style={{ color: "var(--text-dim)", fontSize: 10 }}>{option.id}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
             {/* Model selector - visible always, disabled while the session or switch is busy */}
             {(modelOptions.length > 0 || model || modelError) && onModelChange && (
               <ModelSelector
